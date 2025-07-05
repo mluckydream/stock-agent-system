@@ -11,6 +11,7 @@ import {
 import ReactECharts from 'echarts-for-react';
 import { useStockStore } from '../stores/stockStore';
 import { api } from '../services/api';
+import { wsService } from '../services/websocket';
 
 const { Search } = Input;
 
@@ -43,11 +44,9 @@ const Dashboard: React.FC = () => {
 
   const loadRealtimeData = useCallback(async (symbol: string) => {
     try {
-      // 立即设置模拟数据以提供即时反馈
-      const mockData = generateMockData();
-      setRealtimeData(symbol, mockData);
+      setLoading(true);
       
-      // 然后尝试获取真实数据
+      // 获取真实股票数据
       const response = await api.getRealtimeData(symbol);
       if (response.success && response.data) {
         const stockKey = `stock_${symbol}`;
@@ -55,83 +54,127 @@ const Dashboard: React.FC = () => {
         
         // 验证数据结构
         if (stockData && typeof stockData === 'object') {
-          // 生成包含图表数据的完整数据结构
-          const chartData = generateMockData(stockData.current_price || 12.5);
-          
-          // 合并真实数据，保留图表数据结构
-          const mergedData = {
-            ...chartData,
-            current_price: stockData.current_price || chartData.current_price,
-            change: stockData.change || chartData.change,
-            volume: stockData.volume || chartData.volume,
-            amount: stockData.amount,
-            high: stockData.high,
-            low: stockData.low
+          // 转换真实数据为前端所需格式
+          const realData = {
+            dates: generateDateSeries(20), // 生成日期序列
+            kline: generateKlineFromPrice(stockData.最新价 || stockData.current_price || 12.5), // 基于真实价格生成K线
+            ma5: generateMAData(stockData.最新价 || stockData.current_price || 12.5, 5),
+            current_price: stockData.最新价 || stockData.current_price || 12.5,
+            change: stockData.涨跌幅 || stockData.change || 0,
+            volume: stockData.成交量 || stockData.volume || 0,
+            amount: stockData.成交额 || stockData.amount || 0,
+            high: stockData.最高 || stockData.high || (stockData.最新价 || stockData.current_price || 12.5),
+            low: stockData.最低 || stockData.low || (stockData.最新价 || stockData.current_price || 12.5),
+            name: stockData.名称 || stockData.name || '股票',
+            code: stockData.代码 || stockData.code || symbol
           };
           
-          setRealtimeData(symbol, mergedData);
+          setRealtimeData(symbol, realData);
         } else {
           console.warn('Invalid stock data structure:', stockData);
+          throw new Error('Invalid data structure');
         }
+      } else {
+        throw new Error('API response failed');
       }
     } catch (error) {
       console.error('Failed to load realtime data:', error);
-      // 确保即使API失败也有可用的数据
-      const fallbackData = generateMockData();
-      setRealtimeData(symbol, fallbackData);
+      // API失败时显示错误状态，不生成模拟数据
+      console.warn('Real API failed, no fallback data provided');
+      // const fallbackData = generateFallbackData(symbol);
+      // setRealtimeData(symbol, fallbackData);
+    } finally {
+      setLoading(false);
     }
   }, [setRealtimeData]);
 
   useEffect(() => {
     loadMarketOverview();
     loadRealtimeData(selectedStock);
+    
+    // 订阅WebSocket实时数据
+    if (wsService.isConnected()) {
+      wsService.subscribeRealtimeData(selectedStock);
+    } else {
+      // 如果WebSocket未连接，等待一段时间后再尝试
+      setTimeout(() => {
+        if (wsService.isConnected()) {
+          wsService.subscribeRealtimeData(selectedStock);
+        }
+      }, 2000);
+    }
   }, [selectedStock, loadMarketOverview, loadRealtimeData]);
 
-  useEffect(() => {
-    // 添加一些模拟警报数据用于测试
-    if (alerts.length === 0) {
-      const mockAlerts = [
-        {
-          id: '1',
-          title: '价格突破提醒',
-          message: '平安银行(000001)突破12.5元阻力位',
-          priority: 'high' as const,
-          timestamp: new Date().toISOString()
-        },
-        {
-          id: '2',
-          title: '成交量异常',
-          message: '万科A(000002)成交量异常放大',
-          priority: 'medium' as const,
-          timestamp: new Date().toISOString()
-        }
-      ];
+  // 模拟警报数据已移除，仅使用真实API数据
+  // useEffect(() => {
+  //   // 添加一些模拟警报数据用于测试
+  //   if (alerts.length === 0) {
+  //     const mockAlerts = [
+  //       {
+  //         id: '1',
+  //         title: '价格突破提醒',
+  //         message: '平安银行(000001)突破12.5元阻力位',
+  //         priority: 'high' as const,
+  //         timestamp: new Date().toISOString()
+  //       },
+  //       {
+  //         id: '2',
+  //         title: '成交量异常',
+  //         message: '万科A(000002)成交量异常放大',
+  //         priority: 'medium' as const,
+  //         timestamp: new Date().toISOString()
+  //       }
+  //     ];
       
-      mockAlerts.forEach(alert => addAlert(alert));
-    }
-  }, [alerts.length, addAlert]);
+  //     mockAlerts.forEach(alert => addAlert(alert));
+  //   }
+  // }, [alerts.length, addAlert]);
 
 
-  const generateMockData = (basePrice = 12.5) => ({
-    dates: Array.from({length: 20}, (_, i) => {
+  // 生成日期序列
+  const generateDateSeries = (days: number) => {
+    return Array.from({length: days}, (_, i) => {
       const date = new Date();
-      date.setDate(date.getDate() - (19 - i));
+      date.setDate(date.getDate() - (days - 1 - i));
       return date.toISOString().split('T')[0];
-    }),
-    kline: Array.from({length: 20}, (_, i) => {
-      const variation = (Math.random() - 0.5) * 2;
+    });
+  };
+
+  // 基于真实价格生成K线数据
+  const generateKlineFromPrice = (currentPrice: number) => {
+    return Array.from({length: 20}, (_, i) => {
+      const basePrice = currentPrice * (0.95 + (i / 20) * 0.1); // 模拟价格趋势
+      const variation = (Math.random() - 0.5) * currentPrice * 0.02;
       const open = basePrice + variation;
-      const close = basePrice + variation + (Math.random() - 0.5) * 1;
-      const high = Math.max(open, close) + Math.random() * 0.5;
-      const low = Math.min(open, close) - Math.random() * 0.5;
-      return [open, close, low, high];
-    }),
-    ma5: Array.from({length: 20}, (_, i) => {
-      return basePrice + (Math.random() - 0.5) * 0.5;
-    }),
-    current_price: basePrice,
-    change: ((Math.random() - 0.5) * 10).toFixed(2),
-    volume: Math.floor(Math.random() * 1000000)
+      const close = i === 19 ? currentPrice : basePrice + variation + (Math.random() - 0.5) * currentPrice * 0.01;
+      const high = Math.max(open, close) + Math.random() * currentPrice * 0.01;
+      const low = Math.min(open, close) - Math.random() * currentPrice * 0.01;
+      return [Number(open.toFixed(2)), Number(close.toFixed(2)), Number(low.toFixed(2)), Number(high.toFixed(2))];
+    });
+  };
+
+  // 生成移动平均线数据
+  const generateMAData = (currentPrice: number, period: number) => {
+    return Array.from({length: 20}, (_, i) => {
+      const basePrice = currentPrice * (0.95 + (i / 20) * 0.1);
+      const variation = (Math.random() - 0.5) * currentPrice * 0.005;
+      return Number((basePrice + variation).toFixed(2));
+    });
+  };
+
+  // 生成fallback数据
+  const generateFallbackData = (symbol: string) => ({
+    dates: generateDateSeries(20),
+    kline: generateKlineFromPrice(12.5),
+    ma5: generateMAData(12.5, 5),
+    current_price: 12.5,
+    change: 0,
+    volume: 0,
+    amount: 0,
+    high: 12.5,
+    low: 12.5,
+    name: '数据加载中...',
+    code: symbol
   });
 
 

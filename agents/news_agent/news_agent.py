@@ -21,7 +21,7 @@ class NewsAgent(BaseAgent):
         self.news_sources = config.get("news_sources", self._get_default_sources())
         self.keywords = config.get("keywords", ["股市", "A股", "政策", "经济"])
         self.update_interval = config.get("update_interval", 300)  # 5分钟
-        self.max_news_per_source = config.get("max_news_per_source", 20)
+        self.max_news_per_source = config.get("max_news_per_source", 50)
         self.news_cache = []
         self.running = False
         
@@ -121,12 +121,15 @@ class NewsAgent(BaseAgent):
             unique_news = self._deduplicate_news(all_news)
             filtered_news = self._filter_relevant_news(unique_news, input_data.get("keywords", self.keywords))
             
+            # 增加内容概况
+            enhanced_news = await self._enhance_news_with_summary(filtered_news)
+            
             # 更新缓存
-            self.news_cache = filtered_news[:100]  # 保留最新100条
+            self.news_cache = enhanced_news[:200]  # 保留最新200条
             
             return {
-                "news": filtered_news,
-                "total_count": len(filtered_news),
+                "news": enhanced_news,
+                "total_count": len(enhanced_news),
                 "source_results": source_results,
                 "fetch_time": datetime.now().isoformat(),
                 "keywords_used": input_data.get("keywords", self.keywords)
@@ -147,6 +150,8 @@ class NewsAgent(BaseAgent):
                 return await self._fetch_api_news(source_name, source_config)
             elif source_type == "scrape":
                 return await self._scrape_web_news(source_name, source_config)
+            # elif source_type == "mock":
+            #     return await self._generate_mock_news(source_name, source_config)
             else:
                 self.logger.warning(f"Unknown source type: {source_type}")
                 return []
@@ -459,35 +464,319 @@ class NewsAgent(BaseAgent):
         except:
             return True
     
+    async def _enhance_news_with_summary(self, news_list: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """增强新闻数据，添加内容概况"""
+        enhanced_news = []
+        
+        for news in news_list:
+            enhanced_item = news.copy()
+            
+            # 生成内容概况
+            title = news.get("title", "")
+            content = news.get("content", "")
+            summary = news.get("summary", "")
+            
+            # 智能摘要生成
+            full_text = f"{title} {content} {summary}"
+            enhanced_item["content_summary"] = self._generate_smart_summary(full_text)
+            
+            # 添加关键词提取
+            enhanced_item["keywords"] = self._extract_keywords(full_text)
+            
+            # 添加影响评分
+            enhanced_item["impact_score"] = self._calculate_impact_score(enhanced_item)
+            
+            # 添加情绪分析
+            enhanced_item["sentiment"] = self._analyze_text_sentiment(full_text)
+            enhanced_item["sentiment_score"] = self._calculate_sentiment_score(full_text)
+            
+            # 添加相关性标签
+            enhanced_item["relevance_tags"] = self._generate_relevance_tags(full_text)
+            
+            enhanced_news.append(enhanced_item)
+        
+        return enhanced_news
+    
+    def _generate_smart_summary(self, text: str, max_length: int = 200) -> str:
+        """生成智能摘要"""
+        if not text:
+            return ""
+        
+        # 移除多余空格和换行
+        text = re.sub(r'\s+', ' ', text.strip())
+        
+        # 如果文本较短，直接返回
+        if len(text) <= max_length:
+            return text
+        
+        # 按句子分割
+        sentences = re.split(r'[。！？.!?]', text)
+        sentences = [s.strip() for s in sentences if s.strip()]
+        
+        if not sentences:
+            return text[:max_length] + "..."
+        
+        # 选择最重要的句子
+        important_sentences = []
+        current_length = 0
+        
+        # 优先选择包含关键词的句子
+        for sentence in sentences:
+            if current_length + len(sentence) > max_length:
+                break
+            
+            # 检查是否包含重要关键词
+            important_keywords = ["股市", "A股", "上涨", "下跌", "政策", "央行", "证监会", "涨停", "跌停"]
+            if any(keyword in sentence for keyword in important_keywords):
+                important_sentences.append(sentence)
+                current_length += len(sentence)
+            elif len(important_sentences) < 2:  # 至少保留前两句
+                important_sentences.append(sentence)
+                current_length += len(sentence)
+        
+        if not important_sentences:
+            return sentences[0][:max_length] + "..."
+        
+        summary = "。".join(important_sentences)
+        if len(summary) > max_length:
+            summary = summary[:max_length] + "..."
+        
+        return summary
+    
+    def _extract_keywords(self, text: str) -> List[str]:
+        """提取关键词"""
+        if not text:
+            return []
+        
+        # 定义股市相关关键词库
+        stock_keywords = [
+            "股市", "A股", "上证", "深证", "创业板", "科创板",
+            "上涨", "下跌", "涨停", "跌停", "突破", "回调",
+            "央行", "证监会", "银保监会", "政策", "利率",
+            "GDP", "CPI", "PMI", "外资", "北向资金",
+            "基金", "券商", "银行", "保险", "地产"
+        ]
+        
+        found_keywords = []
+        text_lower = text.lower()
+        
+        for keyword in stock_keywords:
+            if keyword in text:
+                found_keywords.append(keyword)
+        
+        # 限制关键词数量
+        return found_keywords[:10]
+    
+    def _calculate_impact_score(self, news_item: Dict[str, Any]) -> int:
+        """计算新闻影响力评分 (0-100)"""
+        score = 0
+        
+        title = news_item.get("title", "")
+        content = news_item.get("content", "")
+        summary = news_item.get("summary", "")
+        source = news_item.get("source", "")
+        
+        # 标题权重
+        high_impact_words = ["暴涨", "暴跌", "涨停", "跌停", "突破", "崩盘", "利好", "利空"]
+        for word in high_impact_words:
+            if word in title:
+                score += 20
+        
+        # 内容长度影响
+        content_length = len(content + summary)
+        if content_length > 500:
+            score += 10
+        elif content_length > 200:
+            score += 5
+        
+        # 来源可信度
+        trusted_sources = ["新华网", "人民网", "央视网", "中国证券报", "上海证券报"]
+        if any(source_name in source for source_name in trusted_sources):
+            score += 15
+        
+        # 时效性
+        publish_time = news_item.get("publish_time", "")
+        if publish_time:
+            try:
+                from dateutil.parser import parse
+                pub_time = parse(publish_time)
+                hours_ago = (datetime.now() - pub_time.replace(tzinfo=None)).total_seconds() / 3600
+                if hours_ago < 1:
+                    score += 15
+                elif hours_ago < 6:
+                    score += 10
+                elif hours_ago < 24:
+                    score += 5
+            except:
+                pass
+        
+        return min(score, 100)
+    
+    def _calculate_sentiment_score(self, text: str) -> float:
+        """计算情绪评分 (-1.0 到 1.0)"""
+        if not text:
+            return 0.0
+        
+        positive_words = ["上涨", "增长", "利好", "回升", "突破", "强势", "乐观", "积极", "涨停", "大涨"]
+        negative_words = ["下跌", "下降", "利空", "暴跌", "破位", "疲软", "悲观", "风险", "跌停", "大跌"]
+        
+        text_lower = text.lower()
+        
+        positive_count = sum(text_lower.count(word) for word in positive_words)
+        negative_count = sum(text_lower.count(word) for word in negative_words)
+        
+        total_words = len(text.split())
+        if total_words == 0:
+            return 0.0
+        
+        # 归一化评分
+        positive_ratio = positive_count / total_words
+        negative_ratio = negative_count / total_words
+        
+        score = positive_ratio - negative_ratio
+        return max(-1.0, min(1.0, score * 10))  # 放大并限制在[-1, 1]
+    
+    def _generate_relevance_tags(self, text: str) -> List[str]:
+        """生成相关性标签"""
+        tags = []
+        
+        # 市场标签
+        if any(word in text for word in ["上证", "沪指", "深证", "创业板"]):
+            tags.append("市场指数")
+        
+        # 政策标签
+        if any(word in text for word in ["央行", "证监会", "政策", "法规"]):
+            tags.append("政策监管")
+        
+        # 行业标签
+        industry_keywords = {
+            "科技": ["科技", "AI", "人工智能", "芯片", "5G"],
+            "金融": ["银行", "券商", "保险", "基金"],
+            "地产": ["房地产", "地产", "楼市", "房价"],
+            "消费": ["消费", "零售", "电商", "白酒"],
+            "医药": ["医药", "生物", "疫苗", "医疗"],
+            "新能源": ["新能源", "电动车", "光伏", "风电"]
+        }
+        
+        for industry, keywords in industry_keywords.items():
+            if any(keyword in text for keyword in keywords):
+                tags.append(industry)
+        
+        # 情绪标签
+        if "涨停" in text or "大涨" in text:
+            tags.append("强势上涨")
+        elif "跌停" in text or "大跌" in text:
+            tags.append("大幅下跌")
+        
+        return tags[:5]  # 限制标签数量
+
+    # 模拟新闻生成函数已注释，仅使用真实数据源
+    # async def _generate_mock_news(self, source_name: str, source_config: Dict[str, Any]) -> List[Dict[str, Any]]:
+    #     """生成模拟新闻数据 - 已禁用，仅使用真实数据"""
+    #     return []
+    
+    # def _generate_news_content(self, title: str, category: str) -> str:
+    #     """生成新闻内容 - 已禁用，仅使用真实数据"""
+    #     return ""
+
     def _get_default_sources(self) -> Dict[str, Dict[str, Any]]:
-        """获取默认新闻源配置"""
+        """获取默认新闻源配置 - 仅使用真实数据源"""
         return {
+            # 真实新闻数据源
             "sina_finance": {
-                "type": "rss",
-                "url": "https://feed.sina.com.cn/api/roll/get?pageid=153&lid=1686&k=&num=50&page=1",
+                "type": "api",
+                "url": "https://feed.sina.com.cn/api/roll/get",
+                "params": {
+                    "pageid": "153",
+                    "lid": "1686", 
+                    "num": "50",
+                    "page": "1",
+                    "k": ""
+                },
+                "data_path": "result.data",
                 "category": "财经",
                 "encoding": "utf-8"
             },
-            "eastmoney": {
+            "wallstreetcn": {
+                "type": "api", 
+                "url": "https://api-prod.wallstreetcn.com/apiv1/content/articles",
+                "params": {
+                    "limit": "20",
+                    "cursor": "",
+                    "channel": "global-markets"
+                },
+                "headers": {
+                    "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36"
+                },
+                "data_path": "data.items",
+                "category": "全球市场"
+            },
+            "cls_telegraph": {
                 "type": "scrape",
+                "url": "https://www.cls.cn/telegraph",
+                "base_url": "https://www.cls.cn",
+                "selectors": {
+                    "title": ".telegraph-item .item-title",
+                    "link": ".telegraph-item a",
+                    "time": ".telegraph-item .item-time",
+                    "content": ".telegraph-item .item-desc"
+                },
+                "category": "财联社"
+            },
+            "eastmoney_finance": {
+                "type": "scrape", 
                 "url": "https://finance.eastmoney.com/news/",
                 "base_url": "https://finance.eastmoney.com",
                 "selectors": {
-                    "title": ".news-item h3 a",
-                    "link": ".news-item h3 a",
-                    "time": ".news-item .time"
+                    "title": ".news-item h3 a, .news-list li a",
+                    "link": ".news-item h3 a, .news-list li a",
+                    "time": ".news-item .time, .news-list .time"
                 },
-                "category": "财经"
+                "category": "东方财富"
             },
-            "cnstock": {
+            "cnstock_news": {
                 "type": "scrape",
                 "url": "https://news.cnstock.com/",
                 "base_url": "https://news.cnstock.com",
                 "selectors": {
-                    "title": ".tit a",
-                    "link": ".tit a"
+                    "title": ".tit a, .news-title a",
+                    "link": ".tit a, .news-title a",
+                    "time": ".time, .news-time"
                 },
-                "category": "证券"
+                "category": "中国证券网"
+            },
+            "securities_times": {
+                "type": "scrape",
+                "url": "https://www.stcn.com/",
+                "base_url": "https://www.stcn.com",
+                "selectors": {
+                    "title": ".news-item h3 a, .article-title a",
+                    "link": ".news-item h3 a, .article-title a",
+                    "time": ".news-time, .article-time"
+                },
+                "category": "证券时报"
+            },
+            "caixin": {
+                "type": "scrape",
+                "url": "https://www.caixin.com/",
+                "base_url": "https://www.caixin.com",
+                "selectors": {
+                    "title": ".news-item h3 a, .story-title a",
+                    "link": ".news-item h3 a, .story-title a", 
+                    "time": ".story-time, .news-time"
+                },
+                "category": "财新网"
+            },
+            "jrj_finance": {
+                "type": "scrape",
+                "url": "http://finance.jrj.com.cn/",
+                "base_url": "http://finance.jrj.com.cn",
+                "selectors": {
+                    "title": ".news-list h3 a, .article-title a",
+                    "link": ".news-list h3 a, .article-title a",
+                    "time": ".article-time, .news-time"
+                },
+                "category": "金融界"
             }
         }
     

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { BrowserRouter as Router, Routes, Route } from 'react-router-dom';
 import { ConfigProvider, Layout } from 'antd';
 import zhCN from 'antd/locale/zh_CN';
@@ -11,6 +11,7 @@ import Analysis from './pages/Analysis';
 import News from './pages/News';
 import Alerts from './pages/Alerts';
 import Settings from './pages/Settings';
+import { wsService, requestNotificationPermission } from './services/websocket';
 
 const { Content } = Layout;
 
@@ -20,6 +21,36 @@ const App: React.FC = () => {
   const handleSidebarCollapse = (collapsed: boolean) => {
     setSidebarCollapsed(collapsed);
   };
+
+  // 初始化WebSocket连接
+  useEffect(() => {
+    console.log('Initializing WebSocket connection...');
+    
+    // 连接WebSocket服务器
+    wsService.connect();
+    
+    // 请求浏览器通知权限
+    requestNotificationPermission().then(granted => {
+      if (granted) {
+        console.log('Notification permission granted');
+      } else {
+        console.log('Notification permission denied');
+      }
+    });
+    
+    // 延迟订阅，确保连接建立后再订阅
+    setTimeout(() => {
+      // 订阅提醒通知
+      wsService.subscribeAlerts();
+      console.log('Subscribed to alerts');
+    }, 1000);
+    
+    // 组件卸载时断开连接
+    return () => {
+      console.log('Disconnecting WebSocket...');
+      wsService.disconnect();
+    };
+  }, []);
 
   return (
     <ConfigProvider locale={zhCN}>

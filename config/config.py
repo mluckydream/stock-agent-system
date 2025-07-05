@@ -4,34 +4,41 @@
 import os
 from typing import Dict, Any
 from pydantic import BaseSettings
+from dotenv import load_dotenv
+
+# 加载环境变量
+load_dotenv()
 
 class Settings(BaseSettings):
     """应用配置"""
     
     # 基础配置
     app_name: str = "Stock Agent System"
-    debug: bool = False
+    debug: bool = True
     
     # API配置
     api_host: str = "0.0.0.0"
-    api_port: int = 8000
+    api_port: int = 8001
     
     # 数据源配置
-    tushare_token: str = ""
+    tushare_token: str = os.getenv("TUSHARE_TOKEN", "")
     
     # LLM配置
-    openai_api_key: str = ""
-    anthropic_api_key: str = ""
+    openai_api_key: str = os.getenv("OPENAI_API_KEY", "")
+    anthropic_api_key: str = os.getenv("ANTHROPIC_API_KEY", "")
     llm_provider: str = "openai"  # openai, anthropic, local
     llm_model: str = "gpt-4"
     
     # 数据库配置
-    mongodb_url: str = "mongodb://localhost:27017"
-    redis_url: str = "redis://localhost:6379"
+    mongodb_url: str = os.getenv("MONGODB_URL", "mongodb://localhost:27017")
+    redis_url: str = os.getenv("REDIS_URL", "redis://localhost:6379")
     
     # 日志配置
-    log_level: str = "INFO"
-    log_file: str = "logs/stock_agent.log"
+    log_level: str = os.getenv("LOG_LEVEL", "INFO")
+    log_file: str = os.getenv("LOG_FILE", "logs/stock_agent.log")
+    
+    # WebSocket配置
+    websocket_port: int = int(os.getenv("WEBSOCKET_PORT", "8002"))
     
     class Config:
         env_file = ".env"
